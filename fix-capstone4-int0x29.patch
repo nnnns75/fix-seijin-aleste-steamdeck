@@ -1,0 +1,67 @@
+From 40d7800c4b78574b6ff5720b46f64246c048348d Mon Sep 17 00:00:00 2001
+From: senjin-recomped contributor <contributor@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 23:51:26 +0100
+Subject: [PATCH] Fix start-up crash (int 0x29) when built with capstone 4.x
+
+capstone 4.x (e.g. Debian/Ubuntu python3-capstone) does not report that
+adc/sbb/rcl/rcr/cmc read CF, so dead-flag elimination removed the CF
+computation feeding them and the MSVC CRT start-up hit __scrt_fastfail
+(x86rt: unhandled instruction at 0x0057dac4: int 0x29).
+
+- x86recomp.py: always treat adc/sbb/rcl/rcr/cmc as reading CF
+- build.sh: warn when capstone < 5
+- README: recommend capstone >= 5 instead of the distro package
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01GyTVWBL1yVbZsCUWw4oLvK
+---
+ README.md                   | 2 +-
+ build.sh                    | 1 +
+ kit/recomp_x86/x86recomp.py | 6 +++++-
+ 3 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/README.md b/README.md
+index 4ae2e30..027f93d 100644
+--- a/README.md
++++ b/README.md
+@@ -29,7 +29,7 @@ Other builds will not match `recomp/recomp_info.json`.
+ Debian / Ubuntu:
+ ```sh
+ sudo apt install build-essential pkg-config python3-pip libsdl2-dev libfreetype-dev libfontconfig-dev libgl-dev
+-pip install capstone pefile        # or: sudo apt install python3-capstone python3-pefile
++pip install "capstone>=5" pefile   # capstone 5 recommended (distro python3-capstone 4.x is older)
+ ./build.sh /path/to/game/senxin_aleste_apm3.exe
+ ```
+ This generates ~30 MB of C in `recomp/gen/` (never commit or share it) and builds `out/senjin_aleste`.
+diff --git a/build.sh b/build.sh
+index 3be2079..03e11ab 100755
+--- a/build.sh
++++ b/build.sh
+@@ -7,6 +7,7 @@
+ P="$(cd "$(dirname "$0")" && pwd)"
+ [ -n "$1" ] || { echo "usage: ./build.sh /path/to/senxin_aleste_apm3.exe"; exit 1; }
+ python3 -c "import capstone, pefile" 2>/dev/null || { echo "missing Python modules: pip install capstone pefile"; exit 1; }
++python3 -c "import capstone, sys; sys.exit(capstone.cs_version()[0] < 5)" 2>/dev/null || echo "warning: capstone < 5 detected; capstone 5 is recommended (pip install \"capstone>=5\")"
+ for t in gcc sdl2-config pkg-config; do command -v $t >/dev/null || { echo "missing: $t (Debian/Ubuntu: sudo apt install build-essential libsdl2-dev libfreetype-dev libfontconfig-dev libgl-dev pkg-config)"; exit 1; }; done
+ sh "$P/recomp/gen.sh" "$1" || exit 1
+ sh "$P/build_native.sh" || exit 1
+diff --git a/kit/recomp_x86/x86recomp.py b/kit/recomp_x86/x86recomp.py
+index 7c80afa..a382431 100644
+--- a/kit/recomp_x86/x86recomp.py
++++ b/kit/recomp_x86/x86recomp.py
+@@ -42,7 +42,11 @@ def _fmask(ins, kinds):
+     return m
+ def _freads(ins):
+     if ins.mnemonic in ("pushfd", "pushf", "lahf", "into") or ins.mnemonic.startswith("fcmov"): return 31
+-    return _fmask(ins, ("TEST",))
++    m = _fmask(ins, ("TEST",))
++    # capstone 4.x (e.g. Debian/Ubuntu python3-capstone) does not report that these read CF: without this,
++    # the CF computation feeding them was removed as dead and the MSVC CRT start-up failed (int 0x29)
++    if ins.mnemonic in ("adc", "sbb", "rcl", "rcr", "cmc"): m |= 1
++    return m
+ def _fwrites(ins): return _fmask(ins, ("MODIFY", "RESET", "SET", "UNDEFINED"))
+ _SHIFTS = {"shl", "sal", "shr", "sar", "rol", "ror", "rcl", "rcr", "shld", "shrd"}
+ def _fkills(ins):
+-- 
+2.43.0
+
